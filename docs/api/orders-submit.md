@@ -98,7 +98,7 @@ not evidence about what was known at submit time.
 | `stage_rejected` | 403 | `live` stage (gated) — or a stage that cannot route this broker |
 | `kill_switch_engaged` | 503 | the kill-switch is engaged (checked first) |
 | `capability_unsupported` | 422 | unsupported `(broker, market, order_type, tif, position_effect)` |
-| `risk_rejected` | 422 | a PTRM cap (`detail.cap` = `value`/`qty`/`notional`); **429** when `cap=rate_limit` |
+| `risk_rejected` | 422 | a PTRM cap, named in `detail.cap`: `max_order_qty` / `max_order_value` (node-wide), `account_max_qty` / `account_max_notional` (per account), `priced_orders_only` (an unpriced order on a listed account, O10), `risk_backend_down`; **429** when `cap=rate_limit`. ↻ *Corrected 2026-11-30: this row listed `value`/`qty`/`notional`, names the engine never reports.* |
 | `price_band_exceeded` | 422 | LIMIT price too far off last close (price-band enabled) |
 | `duplicate_burst_detected` | 409 | same economic fingerprint under a **different** cid within the window |
 | `broker_circuit_open` | 503 | the target broker's circuit breaker is open |

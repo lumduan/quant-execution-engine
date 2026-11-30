@@ -40,6 +40,39 @@ async def test_unpriced_order_skips_notional_quantity_still_binds() -> None:
     assert exc.value.cap == "max_order_qty"
 
 
+async def test_priced_orders_only_account_refuses_an_unpriced_order() -> None:
+    """O10 (operator 2026-11-30): on a listed account an order the notional cap cannot price
+    is refused, so a MARKET order can never meet only the quantity cap."""
+    settings = make_settings(
+        risk_max_order_value=Decimal("1000000"),
+        risk_max_order_qty=1000000,
+        priced_orders_only_accounts=["ACC-PRICED"],
+    )
+    gate = RiskGate(settings, FakeRedis())
+    with pytest.raises(RiskRejected) as exc:
+        await gate.check(
+            make_order(account="ACC-PRICED", order_type="MARKET", price=None, quantity=100)
+        )
+    assert exc.value.cap == "priced_orders_only"
+    assert exc.value.detail["order_type"] == "MARKET"
+    # A priced order on the same account passes, and so does a stop priced by stop_price.
+    await gate.check(make_order(account="ACC-PRICED", price="10", quantity=100))
+    await gate.check(
+        make_order(
+            account="ACC-PRICED", order_type="STOP", price=None, stop_price="10", quantity=100
+        )
+    )
+
+
+async def test_an_unlisted_account_keeps_the_old_unpriced_behaviour() -> None:
+    """Only listed accounts change: elsewhere an unpriced order still skips the notional cap."""
+    settings = make_settings(
+        risk_max_order_value=Decimal("1"), priced_orders_only_accounts=["ACC-PRICED"]
+    )
+    gate = RiskGate(settings, FakeRedis())
+    await gate.check(make_order(account="ACC-OTHER", order_type="MARKET", price=None))
+
+
 async def test_rate_limit_nth_passes_n_plus_one_rejects() -> None:
     redis = FakeRedis()
     gate = RiskGate(make_settings(risk_max_orders_per_second=2), redis)

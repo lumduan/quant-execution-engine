@@ -49,6 +49,7 @@ Enforced in **every** stage (including `sim`), after the capability check and be
 | `EXECUTION_ENGINE_RISK_MAX_ORDERS_PER_SECOND` | int | `5` | Submit-rate cap → `risk_rejected` **429** (`cap=rate_limit`) |
 | `EXECUTION_ENGINE_ACCOUNT_MAX_NOTIONAL` | JSON map | `{}` | Per-account notional caps, e.g. `{"ACC-1": "500000"}`; absent account ⇒ global cap |
 | `EXECUTION_ENGINE_ACCOUNT_MAX_QTY` | JSON map | `{}` | Per-account quantity caps, e.g. `{"ACC-1": 500}`; absent account ⇒ global cap |
+| `EXECUTION_ENGINE_PRICED_ORDERS_ONLY_ACCOUNTS` | JSON list | `[]` | Accounts on which an order with **no price** (MARKET, or any type carrying neither `price` nor `stop_price`) is refused 422 `risk_rejected`, `detail.cap = priced_orders_only`, before any row or venue call. Why: the notional cap is price × quantity, so an unpriced order skips it and only the quantity cap binds. Operator ruling O10, 2026-11-30. Empty ⇒ unchanged everywhere |
 | `EXECUTION_ENGINE_RISK_DUPLICATE_BURST_WINDOW_SECONDS` | int | `2` | **Legacy** (Phase 2). Retained so old `.env` files load, **no longer read** — superseded by the unified guard below |
 
 ## Price-band advisory check

@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     # mode-dependent. Notional is ``Decimal`` end-to-end.
     account_max_notional: dict[str, Decimal] = Field(default_factory=dict)
     account_max_qty: dict[str, int] = Field(default_factory=dict)
+    # O10 (operator, 2026-11-30): accounts on which an order WITHOUT a price (MARKET, or any
+    # type carrying neither price nor stop_price) is REFUSED. The notional cap is price x
+    # quantity, so an unpriced order skips it and only the quantity cap binds; on these
+    # accounts that is not acceptable. Empty = the old behaviour everywhere.
+    priced_orders_only_accounts: list[str] = Field(default_factory=list)
 
     # EH6 — the accounts THIS node is the authoritative real-router for.
     # 🔴 Empty means "route nothing real", NOT "route anything". Absent ⇒ refuse.
