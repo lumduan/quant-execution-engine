@@ -193,6 +193,23 @@ def test_partial_fill_then_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
 # -------------------------------------------------------------- typed errors
 
 
+def test_a_market_order_on_a_priced_only_account_is_refused_before_any_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """O10 (operator 2026-11-30): refused at the risk gate, so no order row is ever written."""
+    client, store, _ = _owner_client(monkeypatch, priced_orders_only_accounts=["ACC-PRICED"])
+    r = client.post(
+        "/orders", json=order_payload(account="ACC-PRICED", order_type="MARKET", price=None)
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "risk_rejected"
+    assert r.json()["error"]["detail"]["cap"] == "priced_orders_only"
+    assert store.orders == {}
+    # The same account with a price goes through, so the refusal is about the price alone.
+    ok = client.post("/orders", json=order_payload(account="ACC-PRICED"))
+    assert ok.status_code == 201, ok.text
+
+
 def test_typed_error_envelopes(monkeypatch: pytest.MonkeyPatch) -> None:
     client, _, _ = _owner_client(monkeypatch, risk_max_order_qty=10)
     over_cap = client.post("/orders", json=order_payload(quantity=11))

@@ -85,6 +85,16 @@ class RiskGate:
         """
         basis = order.price if order.price is not None else order.stop_price
         if basis is None:
+            if order.account in self._settings.priced_orders_only_accounts:
+                # O10: on this account the notional cap must always bind, so an order it
+                # cannot price is refused here, before any row or venue call.
+                raise RiskRejected(
+                    f"unpriced {order.order_type.value} order refused: this account accepts "
+                    "only priced orders, so the notional cap can bind",
+                    cap="priced_orders_only",
+                    client_order_id=order.client_order_id,
+                    detail={"order_type": order.order_type.value},
+                )
             logger.warning(
                 "unpriced %s order %s: notional cap skipped (quantity cap binds)",
                 order.order_type,
