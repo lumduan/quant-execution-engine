@@ -44,6 +44,18 @@ _PRE_SET = f"{_BASE}/order/pre-place/set"
 _READ_KEY = "read-key-for-order-path-tests"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_probe_cache() -> Any:
+    """The probe's rate-bound state is process-wide (GH #468), so each test starts empty."""
+    import src.quant_execution_engine.core.router as router_mod
+
+    router_mod._PROBE_LAST.clear()
+    router_mod._PROBE_LOCKS.clear()
+    yield
+    router_mod._PROBE_LAST.clear()
+    router_mod._PROBE_LOCKS.clear()
+
+
 def _ok() -> dict[str, Any]:
     return {"success": True, "message": "calculated", "data": {"errorCode": 0, "result": {}}}
 
@@ -461,7 +473,9 @@ async def test_an_order_the_contract_refuses_is_input_rejected_with_no_call_and_
         )
         assert result.probe.outcome is OrderPathOutcome.INPUT_REJECTED and not result.cached
         assert anything.call_count == 0
-    assert order_router._probe_last == {}
+    import src.quant_execution_engine.core.router as router_mod
+
+    assert router_mod._PROBE_LAST == {}
 
 
 @respx.mock
@@ -472,3 +486,35 @@ def test_route_reports_the_retry_and_the_first_answer(monkeypatch: pytest.Monkey
     body = _client(monkeypatch).get(f"/accounts/{_TFEX}/order-path?{_Q}").json()
     assert body["ok"] is True and body["retried"] is True
     assert body["first_outcome"] == "refused" and body["first_bridge_status"] == 503
+
+
+async def test_the_rate_bound_holds_across_routers_as_production_builds_one_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """🔴 Regression for 2026-12-01: `get_router_dep` builds a NEW OrderRouter per request, so a
+    bound kept on the instance never held. Two routers, one adapter, one venue call."""
+    import src.quant_execution_engine.core.router as router_mod
+    from src.quant_execution_engine.core.router import OrderRouter
+
+    clock = [1000.0]
+    monkeypatch.setattr(router_mod, "_monotonic", lambda: clock[0])
+    settings = make_settings(public_mode=False, stage="micro_live", real_routing_accounts=[_TFEX])
+    adapter = make_adapter()
+
+    def fresh_router() -> OrderRouter:
+        return OrderRouter(
+            settings=settings, pool=object(), redis=FakeRedis(), liberator_adapter=adapter
+        )
+
+    with respx.mock:
+        pre = respx.post(_PRE_TFEX).respond(json=_ok())
+        first = await fresh_router().probe_order_path(
+            Broker.LIBERATOR, _TFEX, Market.TFEX, "S50Z26", Decimal("700")
+        )
+        clock[0] += 1.0
+        second = await fresh_router().probe_order_path(
+            Broker.LIBERATOR, _TFEX, Market.TFEX, "S50Z26", Decimal("700")
+        )
+        assert pre.call_count == 1, "a second router must share the first router's window"
+        assert first.cached is False and second.cached is True
+        assert second.checked_at == first.checked_at

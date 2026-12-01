@@ -189,6 +189,7 @@ a pin bump deploys nothing on a containerised bridge.
 **two** venue calls (the retry above). A repeat inside the window gets the last answer with
 `cached: true` and the original `checked_at`, whatever its `symbol` or `price`. Concurrent callers
 share one probe. The bound is per process.
+↻ *Corrected 2026-12-01: up to and including engine `9f48b6d` this bound did NOT hold in production. The state lived on the `OrderRouter`, which the API builds per request, so every call reached the venue. Found on the AWS deploy of 2026-12-01 (a repeat one second later answered `cached: false`); the state is now process-wide, with a test that builds two routers.*
 
 **Never touches the breaker.** A refused probe is a finding to report, and three breaker failures
 mass-cancel.
