@@ -71,6 +71,15 @@ logger = logging.getLogger(__name__)
 # touching time.monotonic, which the event loop also reads.
 _monotonic = time.monotonic
 
+# The order-path probe's rate-bound state (GH #468), PROCESS-WIDE on purpose. 🔴 It lived on the
+# OrderRouter instance until 2026-12-01, and `api/deps.py` `get_router_dep` builds a NEW router
+# for EVERY request, so the cache and the locks were thrown away after each call and the
+# "one venue call per (broker, account, market) per window" bound never held in production.
+# Found on the AWS deploy of 2026-12-01: a repeat call one second later reached the venue
+# (cached=False). Tests now build two routers, as production does.
+_PROBE_LAST: dict[tuple[Broker, str, Market], tuple[float, OrderPathProbe, datetime]] = {}
+_PROBE_LOCKS: dict[tuple[Broker, str, Market], asyncio.Lock] = {}
+
 _POLL_INTERVAL_SECONDS = 0.05
 
 
@@ -166,12 +175,6 @@ class OrderRouter:
             settings, market_data_client or MarketDataClient(None, None)
         )
         self.kill_switch = KillSwitch(settings, redis)
-        # GH #468: the last order-path probe per (broker, account, market), and a lock per key
-        # so concurrent callers share one venue call instead of racing.
-        self._probe_last: dict[
-            tuple[Broker, str, Market], tuple[float, OrderPathProbe, datetime]
-        ] = {}
-        self._probe_locks: dict[tuple[Broker, str, Market], asyncio.Lock] = {}
 
     def _resolve_adapter(
         self,
@@ -681,15 +684,15 @@ class OrderRouter:
             )
             return OrderPathResult(probe=probe, checked_at=datetime.now(UTC), cached=False)
         key = (broker, account, market)
-        async with self._probe_locks.setdefault(key, asyncio.Lock()):
-            last = self._probe_last.get(key)
+        async with _PROBE_LOCKS.setdefault(key, asyncio.Lock()):
+            last = _PROBE_LAST.get(key)
             now = _monotonic()
             window = self._settings.order_path_probe_min_interval_seconds
             if last is not None and now - last[0] < window:
                 return OrderPathResult(probe=last[1], checked_at=last[2], cached=True)
             probe = await adapter.probe_order_path(order)
             checked_at = datetime.now(UTC)
-            self._probe_last[key] = (now, probe, checked_at)
+            _PROBE_LAST[key] = (now, probe, checked_at)
         return OrderPathResult(probe=probe, checked_at=checked_at, cached=False)
 
     async def get_order_history(
