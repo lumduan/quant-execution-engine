@@ -53,19 +53,26 @@ the `SimAdapter` is in-process; Settrade/Liberator transports are stubbed. The d
 - A caplog test asserts "PIN never logged" — keep it green on any transport change.
 - Never put a real `.env` / credential in a test; `respx` routes cover the wire.
 
-## Python 3.11 CI gotcha (verify before push)
+## Which Python a venv gets (verify before push)
 
-**CI runs a Python 3.11 + 3.12 matrix, but a local venv is often 3.13.** Async / timing / stress
-tests (e.g. the EventHub slow-subscriber stress, rate-limit token-bucket timing) can pass on 3.13 /
-3.12 yet fail on **3.11** due to event-loop scheduling differences. Before pushing anything that
-touches async timing:
+**The repo pins Python 3.11 in `.python-version`, production's Python (`python:3.11-slim`).** Since
+2026-12-03 any fresh venv (`uv sync` in a fresh clone or a throwaway worktree) is 3.11. Without the
+pin, uv picked its newest managed Python, which was cpython **3.15.2** on HOME on 2026-12-03
+(TK-0672), so a fresh-venv gate tested a Python production does not run. An existing `.venv` keeps
+whatever Python it was created with: check with `.venv/bin/python -V`.
+
+**CI runs a 3.11 + 3.12 matrix.** Each job sets `UV_PYTHON`, which overrides the pin; without it,
+the 3.12 leg would quietly test 3.11 again. Async / timing / stress tests (e.g. the EventHub
+slow-subscriber stress, rate-limit token-bucket timing) can behave differently across versions
+because of event-loop scheduling, so for anything touching async timing, also run the other leg:
 
 ```bash
-uv run --python 3.11 pytest tests/<the_async_or_timing_test>.py
+uv run --python 3.12 pytest tests/<the_async_or_timing_test>.py
 ```
 
-Treat a green local 3.13 run as **necessary but not sufficient** for timing-sensitive tests — confirm
-3.11 explicitly.
+↻ *Until 2026-12-03 this section read "a local venv is often 3.13 … confirm 3.11 explicitly"
+(`uv run --python 3.11 …`). That was true while the repo had no pin; the pin makes 3.11 the
+default, so the explicit check moved to 3.12.*
 
 ## Submodule discipline (the bundled Liberator upstream)
 

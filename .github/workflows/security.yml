@@ -15,6 +15,9 @@ on:
 jobs:
   bandit:
     runs-on: ubuntu-latest
+    # Keeps this job on the 3.12 it installs; the repo's .python-version (3.11) would win otherwise.
+    env:
+      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +49,9 @@ jobs:
     outputs:
       result: ${{ steps.audit.outputs.result }}
       reason: ${{ steps.audit.outputs.reason }}
+    # Keeps this job on the 3.12 it installs; the repo's .python-version (3.11) would win otherwise.
+    env:
+      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@v4
 
