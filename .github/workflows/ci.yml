@@ -20,6 +20,10 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
+    # UV_PYTHON overrides the repo's .python-version (3.11, production's Python). Without it,
+    # the bare `uv sync` below would honour the pin and the 3.12 leg would test 3.11 again.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
       - uses: actions/checkout@v4

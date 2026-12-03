@@ -449,7 +449,7 @@ gated; no secrets (SecretStr examples use `<your-value-here>`).
 
 | File | Summary |
 |------|---------|
-| [`.claude/playbooks/development-workflow.md`](.claude/playbooks/development-workflow.md) | **(Phase 7)** Quality gate, branch naming, bring-up, respx-mocked tests, the Python 3.11 CI gotcha |
+| [`.claude/playbooks/development-workflow.md`](.claude/playbooks/development-workflow.md) | **(Phase 7)** Quality gate, branch naming, bring-up, respx-mocked tests, which Python a venv gets (`.python-version` 3.11; CI legs set `UV_PYTHON`) |
 | [`.claude/playbooks/order-routing-safety.md`](.claude/playbooks/order-routing-safety.md) | The irreversible-action checklist + venue runbooks (Liberator/Streaming Pro, kill-switch, audit) |
 | [`.claude/playbooks/feature-development.md`](.claude/playbooks/feature-development.md) | Feature dev workflow |
 | [`.claude/playbooks/bugfix-workflow.md`](.claude/playbooks/bugfix-workflow.md) | Bug investigation & fix |
