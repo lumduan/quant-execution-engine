@@ -35,6 +35,9 @@ NormalizedOrderResult  (201 new / 200 duplicate)   — built from the durable ro
 
 ```
 ack = adapter.place(order)
+  bridge fails in flight
+                      → raise BrokerOutcomeUnknown (502); row stays PENDING_NEW, the reconciler settles it.
+                        It MAY BE LIVE. (Until 2026-12-31's change this escaped as a bare 500.)
   rejected            → update_status(REJECTED) + set_reject_reason        → resolution=confirmed
   broker_order_id is None
                       → _recover_handle(order)                             → resolution=confirmed|pending|unknown
@@ -60,6 +63,8 @@ means the handle was not recovered, and a resubmit on it double-fills. Wire fact
 
 `NEW`/`PARTIALLY_FILLED → PENDING_CANCEL → CANCELLED`. Terminal or transient (`PENDING_NEW`/
 `PENDING_REPLACE`) source → `illegal_transition` (409). Re-cancel of `PENDING_CANCEL` is idempotent.
+A cancel the venue does not confirm → `cancel_not_confirmed` (409), and the row stays
+`PENDING_CANCEL`; a fill that beat the cancel is not recorded (GH #378).
 The kill-switch mass-cancel reuses this path on every open order.
 
 ## Amend path (kill-switch-gated FIRST)

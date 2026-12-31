@@ -43,6 +43,8 @@ from src.quant_execution_engine.adapters.liberator.mapping import (
     from_venue_side,
 )
 from src.quant_execution_engine.adapters.liberator.models import VenueOrderItem
+from src.quant_execution_engine.adapters.reconcile_pacing import ReconcilePacer, RepeatLog
+from src.quant_execution_engine.adapters.text import safe_text
 from src.quant_execution_engine.contracts.enums import Broker, OrderState
 from src.quant_execution_engine.core import state_machine
 from src.quant_execution_engine.db import repositories
@@ -264,6 +266,7 @@ def plan_actions(
     *,
     now: datetime,
     ambiguous: bool = False,
+    repeat: RepeatLog | None = None,
 ) -> list[ReconcileAction]:
     """Pure planning: one local row + its venue counterpart → persistence steps.
 
@@ -273,6 +276,7 @@ def plan_actions(
     it explicitly, and a test asserts that wiring rather than trusting the default.
     """
     cid = row.client_order_id
+    repeat = repeat or RepeatLog()  # nothing to share: every call logs
     age_seconds = (now - row.created_at).total_seconds()
 
     if item is None:
@@ -312,7 +316,9 @@ def plan_actions(
             # absent by construction, so confirming a cancel on absence alone would
             # report a TERMINAL CANCELLED for an order that may still be live.
             if not absence_is_informative(row, now):
-                logger.warning(
+                repeat.warning(
+                    logger,
+                    ("cancel_unprovable", cid),
                     "reconcile: %s is PENDING_CANCEL and absent, but was created on venue "
                     "day %s (now %s) — the book is current-day-only, so absence carries NO "
                     "information. NOT confirming the cancel; this row needs manual "
@@ -325,7 +331,9 @@ def plan_actions(
             return [ReconcileAction(kind="cancel_confirm", client_order_id=cid)]
         if age_seconds > _ACK_LOST_TIMEOUT_SECONDS:
             if absence_is_informative(row, now):
-                logger.warning(
+                repeat.warning(
+                    logger,
+                    ("drift", cid, row.status),
                     "reconcile: %s (%s) missing from the venue book — drift, no transition (v1)",
                     cid,
                     row.status,
@@ -334,7 +342,9 @@ def plan_actions(
                 # Distinct from drift: this row CANNOT appear in the book at all, so the
                 # daily re-poll can never resolve it. Said differently so the log does not
                 # read as a recurring anomaly when it is a structural one.
-                logger.warning(
+                repeat.warning(
+                    logger,
+                    ("older_than_book", cid, row.status),
                     "reconcile: %s (%s) is older than the venue's current day — the "
                     "current-day-only book structurally cannot contain it, so re-polling "
                     "will never resolve it (TK-0446)",
@@ -359,7 +369,9 @@ def plan_actions(
         if item.matched > filled_qty:
             # PENDING_CANCEL -> PARTIALLY_FILLED is not a frozen edge; the
             # cancel confirm wins and the late fill is surfaced, not persisted.
-            logger.warning(
+            repeat.warning(
+                logger,
+                ("late_fill", cid, item.matched),
                 "reconcile: %s has %d unrecorded matched while PENDING_CANCEL (v1 skip)",
                 cid,
                 item.matched - filled_qty,
@@ -406,31 +418,43 @@ class LiberatorReconciler:
         self._interval_seconds = interval_seconds
         self._pool_provider = pool_provider
         self._now = now
+        self._repeat = RepeatLog()
+        self._pacer = ReconcilePacer(adapter.breaker)
 
     async def reconcile_once(self) -> int:
         """One full pass; returns the number of actions applied (observability)."""
         pool = self._pool_provider()
         rows = await repositories.fetch_orders_for_reconcile(pool, Broker.LIBERATOR)
         if not rows:
+            self._pacer.record(read=0, unreadable=0)
             return 0
         now = self._now()
         by_account: dict[str, list[OrderRow]] = {}
         for row in rows:
             by_account.setdefault(row.account, []).append(row)
 
-        applied = 0
+        applied = read = unreadable = 0
         for account, account_rows in by_account.items():
             try:
                 items = await self._adapter.fetch_venue_orders(account)
             except LiberatorTransportError as exc:
-                logger.warning("reconcile: venue orders unavailable, account skipped: %s", exc)
+                unreadable += 1
+                self._repeat.warning(
+                    logger,
+                    ("unreadable", account),
+                    "reconcile: venue orders unavailable, account skipped: %s",
+                    safe_text(exc),
+                )
                 continue
+            read += 1
+            self._repeat.clear(("unreadable", account))
             index = {item.order_no: item for item in items}
             claimed = {r.broker_order_id for r in account_rows if r.broker_order_id is not None}
             for row in account_rows:
                 applied += await self._apply_row(
                     pool, row, items, index, claimed, now, require_stuck=True
                 )
+        self._pacer.record(read=read, unreadable=unreadable)
         return applied
 
     async def _apply_row(
@@ -469,7 +493,9 @@ class LiberatorReconciler:
         result = await repositories.fetch_order_result(pool, row.client_order_id)
         filled_qty = result.filled_qty if result is not None else 0
         applied = 0
-        for action in plan_actions(row, filled_qty, item, now=now, ambiguous=ambiguous):
+        for action in plan_actions(
+            row, filled_qty, item, now=now, ambiguous=ambiguous, repeat=self._repeat
+        ):
             try:
                 await self._execute(pool, action)
                 applied += 1
@@ -549,8 +575,9 @@ class LiberatorReconciler:
     async def run(self) -> None:
         """The background worker shell (started by the runtime)."""
         while True:  # pragma: no branch - cancelled via task.cancel()
-            try:
-                await self.reconcile_once()
-            except Exception:  # noqa: BLE001 - the loop never dies
-                logger.exception("reconcile pass failed unexpectedly")
+            if self._pacer.due():
+                try:
+                    await self.reconcile_once()
+                except Exception:  # noqa: BLE001 - the loop never dies
+                    logger.exception("reconcile pass failed unexpectedly")
             await asyncio.sleep(self._interval_seconds)

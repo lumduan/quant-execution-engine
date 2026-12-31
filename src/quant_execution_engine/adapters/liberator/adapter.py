@@ -19,7 +19,6 @@ Boundaries the adapter keeps:
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -49,6 +48,7 @@ from src.quant_execution_engine.adapters.liberator.models import (
 from src.quant_execution_engine.adapters.liberator.transport import LiberatorTransport
 from src.quant_execution_engine.adapters.rate_limit import TokenBucket
 from src.quant_execution_engine.adapters.session import SessionCircuitBreaker
+from src.quant_execution_engine.adapters.text import safe_text
 from src.quant_execution_engine.contracts.capabilities import (
     CAPABILITY_MATRIX,
     CapabilitySet,
@@ -163,14 +163,6 @@ def _position(account: str, market: Market, raw: dict[str, Any]) -> Position:
     )
 
 
-_LONG_DIGITS = re.compile(r"\d{6,}")  # account numbers and order ids, never echoed onward
-
-
-def _probe_text(value: object) -> str:
-    """A bridge or venue message, safe to return: long digit runs masked, length capped."""
-    return _LONG_DIGITS.sub("****", str(value))[:200]
-
-
 # 🔶 TEMPORARY. The bridge's TransportBlockedError text (liberator-trading-api 3b7632d, GH #468).
 # At 3b7632d its endpoints answer it as a 503 whose `details` DROP the `edge_block`
 # classification, so this sentence is the only thing separating "this session was refused" from a
@@ -211,10 +203,10 @@ def _probe_message(body: dict[str, Any]) -> str | None:
     """The most specific human text in a bridge body: the venue's errMsg, then the bridge's own."""
     data = body.get("data")
     if isinstance(data, dict) and data.get("errMsg"):
-        return _probe_text(data["errMsg"])
+        return safe_text(data["errMsg"])
     for key in ("message", "detail"):
         if isinstance(body.get(key), str) and body[key]:
-            return _probe_text(body[key])
+            return safe_text(body[key])
     return None
 
 
@@ -496,7 +488,7 @@ class LiberatorAdapter(BrokerAdapter):
         try:
             payload = mapping.to_place_payload(order)  # identical body to a real place
         except LiberatorMappingError as exc:
-            return OrderPathProbe(outcome=OrderPathOutcome.INPUT_REJECTED, message=_probe_text(exc))
+            return OrderPathProbe(outcome=OrderPathOutcome.INPUT_REJECTED, message=safe_text(exc))
         path = mapping.pre_place_path(order.market)
         first, retired = await self._probe_once(path, payload)
         if not retired:
@@ -515,7 +507,7 @@ class LiberatorAdapter(BrokerAdapter):
         try:
             status, body = await self._transport.probe_post(path, payload)
         except LiberatorTransportError as exc:
-            probe = OrderPathProbe(outcome=OrderPathOutcome.UNREACHABLE, message=_probe_text(exc))
+            probe = OrderPathProbe(outcome=OrderPathOutcome.UNREACHABLE, message=safe_text(exc))
             return probe, False
         return _classify_probe(status, body), _bridge_retired_session(status, body)
 

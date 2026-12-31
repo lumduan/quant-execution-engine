@@ -30,9 +30,15 @@ from src.quant_execution_engine.adapters.base import (
     Position,
     VenueOrderView,
 )
-from src.quant_execution_engine.adapters.errors import AdapterError
+from src.quant_execution_engine.adapters.errors import (
+    AdapterError,
+    BrokerOutcomeUnknown,
+    BrokerTransportError,
+    CancelNotConfirmed,
+)
 from src.quant_execution_engine.adapters.market_data import MarketDataClient
 from src.quant_execution_engine.adapters.sim import FillPriceSource, SimAdapter
+from src.quant_execution_engine.adapters.text import safe_text
 from src.quant_execution_engine.cache.single_flight import single_flight
 from src.quant_execution_engine.config.settings import Settings
 from src.quant_execution_engine.contracts import capabilities
@@ -267,7 +273,22 @@ class OrderRouter:
         :class:`HandleResolution`. A venue that answered (ack or reject) is
         ``CONFIRMED``; only the handle-recovery path can degrade that.
         """
-        ack = await adapter.place(order)
+        try:
+            ack = await adapter.place(order)
+        except BrokerTransportError as exc:
+            # The request may have reached the venue. The row stays PENDING_NEW and the
+            # reconciler settles it; the caller must not read this as "nothing was sent".
+            logger.error(
+                "submit %s: %s bridge failed in flight, outcome unknown: %s",
+                order.client_order_id,
+                order.broker.value,
+                safe_text(exc),
+            )
+            raise BrokerOutcomeUnknown(
+                "the broker bridge failed while this order was in flight: it MAY BE LIVE. Do not "
+                "resubmit it under a new client_order_id; read GET /orders/{client_order_id}",
+                client_order_id=order.client_order_id,
+            ) from exc
         if ack.rejected:
             await repositories.update_status(self._pool, order.client_order_id, OrderState.REJECTED)
             await repositories.set_reject_reason(
@@ -374,8 +395,14 @@ class OrderRouter:
         await repositories.update_status(self._pool, client_order_id, OrderState.PENDING_CANCEL)
         ack = await adapter.cancel(client_order_id)
         if not ack.ok:
-            # Stuck PENDING_CANCEL resolves via reconciliation (Phase 3); never silent.
-            raise AdapterError(f"cancel not confirmed by adapter: {ack.reason}")
+            # The row stays PENDING_CANCEL. Reconciliation confirms a cancel the venue shows;
+            # a fill that beat the cancel is NOT recorded (GH #378), so say so here.
+            raise CancelNotConfirmed(
+                "the venue did not confirm this cancel: the order may still be live, or may have "
+                "filled. Read the venue's order list before acting on it",
+                client_order_id=client_order_id,
+                detail={"reason": safe_text(ack.reason or "no reason given")},
+            )
         await repositories.update_status(self._pool, client_order_id, OrderState.CANCELLED)
         return await self.get(client_order_id)
 

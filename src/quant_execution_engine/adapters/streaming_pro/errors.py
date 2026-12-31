@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from src.quant_execution_engine.adapters.errors import AdapterError
+from src.quant_execution_engine.adapters.errors import AdapterError, BrokerTransportError
 from src.quant_execution_engine.contracts.errors import OrderRejectedError
 
 
@@ -12,7 +12,7 @@ class StreamingProAdapterError(AdapterError):
     """Base for every Streaming-Pro-adapter failure."""
 
 
-class StreamingProTransportError(StreamingProAdapterError):
+class StreamingProTransportError(StreamingProAdapterError, BrokerTransportError):
     """Connectivity/timeout/5xx/non-JSON failure reaching settrade-streaming-api.
 
     These feed the session circuit breaker (§G); a structured bridge/venue

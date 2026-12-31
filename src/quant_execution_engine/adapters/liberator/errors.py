@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from src.quant_execution_engine.adapters.errors import AdapterError
+from src.quant_execution_engine.adapters.errors import AdapterError, BrokerTransportError
 from src.quant_execution_engine.contracts.errors import OrderRejectedError
 
 
@@ -12,7 +12,7 @@ class LiberatorAdapterError(AdapterError):
     """Base for every Liberator-adapter failure."""
 
 
-class LiberatorTransportError(LiberatorAdapterError):
+class LiberatorTransportError(LiberatorAdapterError, BrokerTransportError):
     """Connectivity/timeout/5xx/non-JSON failure reaching liberator-trading-api.
 
     These are the failures that feed the session circuit breaker (§G); a
