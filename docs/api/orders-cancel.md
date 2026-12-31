@@ -85,11 +85,15 @@ curl -X DELETE \
 | `order_not_found` | 404 | unknown `client_order_id` |
 | `illegal_transition` | 409 | order is terminal, or in a transient `PENDING_NEW`/`PENDING_REPLACE` state |
 | `broker_circuit_open` | 503 | the broker's circuit breaker is open |
+| `cancel_not_confirmed` | 409 | the venue refused the cancel, or could not be asked (`detail.reason`). The order may still be live, **or may have filled** |
 
 ## Notes
 
-- A cancel that the venue does not confirm leaves the order in `PENDING_CANCEL`; the reconciliation
-  loop drives it to `CANCELLED` (never silently). See
+- A cancel that the venue does not confirm answers `cancel_not_confirmed` and leaves the order in
+  `PENDING_CANCEL`. The reconciliation loop then moves it to `CANCELLED` **only if the venue's order
+  list shows that**. ↻ *Corrected 2026-12-31: this note said the loop always drives it to
+  `CANCELLED`. If the order filled before the cancel arrived, the fill is not recorded and the row
+  stays `PENDING_CANCEL` (GH #378).* See
   [`../operations/troubleshooting.md`](../operations/troubleshooting.md).
 - The kill-switch does **not** block this endpoint (unlike `PATCH`/`POST`). See
   [`../operations/kill-switch.md`](../operations/kill-switch.md).

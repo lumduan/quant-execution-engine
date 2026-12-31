@@ -15,6 +15,28 @@ which also mass-cancelled that broker's open orders. **Resolve:** investigate th
 (Liberator OTP session expiry / upstream down; the Streaming Pro bridge session — `/session/status`),
 confirm credentials, and let the heartbeat recover the breaker (or restart the adapter runtime).
 
+While the breaker is open **and** the broker's order list cannot be read, the reconciler asks every
+5 minutes instead of every 12 seconds. It returns to 12 seconds on the first successful read or as
+soon as the breaker closes. An open breaker alone never slows it: the breaker follows the session
+heartbeat, and the order list may still show a fill.
+
+## Bridge failure — `broker_unavailable` / `broker_outcome_unknown` (502), `cancel_not_confirmed` (409)
+
+| code | what is known | what to do |
+|---|---|---|
+| `broker_unavailable` | a **read** failed; nothing was sent | check the bridge and its session, then ask again |
+| `broker_outcome_unknown` | an **order** was in flight; it **may be live** | read `GET /orders/{client_order_id}`; never resubmit under a new id |
+| `cancel_not_confirmed` | the venue did not confirm a **cancel** | read the venue's order list: the order may be live or filled |
+
+They are 502 rather than 503 because quant-monitor reads an unrecognised 503 as "the engine has no
+API key configured".
+
+## A reconciler warning that ends in `[+N repeats since the last line]`
+
+A standing condition logs once, then at most once an hour, and `N` counts the passes in between. The
+condition is still there; only the log is quieter. A condition that ends and returns logs at once.
+An `AMBIGUOUS` error (a live order the matcher cannot pin down) is never throttled.
+
 ## 🔴 `resolution: "unknown"` on a submit — the order MAY BE LIVE
 
 **Symptom:** `POST /orders` returned **201** (or 200) with `"resolution": "unknown"`.
@@ -103,7 +125,8 @@ retry could race; bring Redis back before resuming load.
 
 **Diagnose in order:** (1) the engine directly — `curl http://localhost:8400/health`; (2) the gateway
 logs; (3) the network — both services must be on `quant-network`. `504` = upstream timeout, `503` =
-engine unreachable, `502` = bad upstream response. The gateway holds no credential, so a gateway error
+engine unreachable, `502` = bad upstream response. A `502` that carries an `error.code` is the
+engine's own answer about the **broker** bridge (section above), passed through unchanged. The gateway holds no credential, so a gateway error
 is never a credential problem — it is reachability.
 
 ## Liberator session dead / `session.relogin_otp_timeout` alert

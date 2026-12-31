@@ -7,11 +7,21 @@ Pydantic request-validation failures are wrapped into the same envelope
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.quant_execution_engine.adapters.errors import (
+    BrokerOutcomeUnknown,
+    BrokerTransportError,
+    BrokerUnavailable,
+)
+from src.quant_execution_engine.adapters.text import safe_text
 from src.quant_execution_engine.contracts.errors import OrderRejectedError, RiskRejected
+
+logger = logging.getLogger(__name__)
 
 _STATUS_BY_CODE: dict[str, int] = {
     "public_mode": status.HTTP_403_FORBIDDEN,
@@ -51,6 +61,12 @@ _STATUS_BY_CODE: dict[str, int] = {
     "submit_in_flight": status.HTTP_409_CONFLICT,
     "amend_rejected": status.HTTP_409_CONFLICT,
     "broker_circuit_open": status.HTTP_503_SERVICE_UNAVAILABLE,
+    # 502, not 503, for both: quant-monitor's portfolio reader takes an unrecognised 503 to mean
+    # "the engine has no API key configured", and any other 5xx as "ask /health whether the
+    # session is down" (its collectors/portfolio.py `_classify`, read 2026-12-31).
+    "broker_unavailable": status.HTTP_502_BAD_GATEWAY,
+    "broker_outcome_unknown": status.HTTP_502_BAD_GATEWAY,
+    "cancel_not_confirmed": status.HTTP_409_CONFLICT,
 }
 
 # The per-second rate cap is the throttle that maps to 429. The duplicate-burst
@@ -68,14 +84,38 @@ def _status_for(exc: OrderRejectedError) -> int:
 def register_error_handlers(app: FastAPI) -> None:
     """Install the envelope handlers on the app."""
 
-    @app.exception_handler(OrderRejectedError)
-    async def _handle_rejection(request: Request, exc: OrderRejectedError) -> JSONResponse:
+    def _envelope(exc: OrderRejectedError) -> JSONResponse:
         body: dict[str, object] = {"code": exc.code, "message": exc.message}
         if exc.client_order_id is not None:
             body["client_order_id"] = exc.client_order_id
         if exc.detail:
             body["detail"] = exc.detail
         return JSONResponse(status_code=_status_for(exc), content={"error": body})
+
+    @app.exception_handler(OrderRejectedError)
+    async def _handle_rejection(request: Request, exc: OrderRejectedError) -> JSONResponse:
+        return _envelope(exc)
+
+    @app.exception_handler(BrokerTransportError)
+    async def _handle_transport(request: Request, exc: BrokerTransportError) -> JSONResponse:
+        """A bridge failure on a read. It used to escape as a bare 500 (122 on AWS, 2026-12-03).
+
+        The answer is a fixed sentence: the exception's own text carries the account number.
+        Order submits convert their own failure in the router; the non-GET branch only makes
+        sure that no write can ever be answered with the "nothing was sent" code.
+        """
+        route = getattr(request.scope.get("route"), "path", "?")
+        logger.warning("broker bridge failed on %s %s: %s", request.method, route, safe_text(exc))
+        if request.method == "GET":
+            return _envelope(
+                BrokerUnavailable("the broker bridge could not be read; nothing was sent")
+            )
+        return _envelope(
+            BrokerOutcomeUnknown(
+                "the broker bridge failed while this request was in flight; its outcome is unknown",
+                client_order_id=request.path_params.get("client_order_id"),
+            )
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:

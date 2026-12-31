@@ -31,6 +31,7 @@ from decimal import Decimal
 
 import asyncpg
 
+from src.quant_execution_engine.adapters.reconcile_pacing import ReconcilePacer, RepeatLog
 from src.quant_execution_engine.adapters.streaming_pro.adapter import StreamingProAdapter
 from src.quant_execution_engine.adapters.streaming_pro.errors import StreamingProTransportError
 from src.quant_execution_engine.adapters.streaming_pro.mapping import (
@@ -39,6 +40,7 @@ from src.quant_execution_engine.adapters.streaming_pro.mapping import (
     from_venue_side,
 )
 from src.quant_execution_engine.adapters.streaming_pro.models import VenueOrderRow
+from src.quant_execution_engine.adapters.text import safe_text
 from src.quant_execution_engine.contracts.enums import Broker, Market, OrderState
 from src.quant_execution_engine.db import repositories
 from src.quant_execution_engine.db.models import OrderRow
@@ -171,6 +173,7 @@ def plan_actions(
     *,
     now: datetime,
     ambiguous: bool = False,
+    repeat: RepeatLog | None = None,
 ) -> list[ReconcileAction]:
     """Pure planning: one local row + its venue counterpart → persistence steps.
 
@@ -179,6 +182,7 @@ def plan_actions(
     passes it explicitly, with a test asserting that wiring rather than trusting it.
     """
     cid = row.client_order_id
+    repeat = repeat or RepeatLog()  # nothing to share: every call logs
     age_seconds = (now - row.created_at).total_seconds()
 
     if item is None:
@@ -228,7 +232,9 @@ def plan_actions(
             # with a positive control in the same request. Operator-only.
             return [ReconcileAction(kind="cancel_confirm", client_order_id=cid)]
         if age_seconds > _ACK_LOST_TIMEOUT_SECONDS:
-            logger.warning(
+            repeat.warning(
+                logger,
+                ("drift", cid, row.status),
                 "reconcile: %s (%s) missing from the venue book — drift, no transition (v1)",
                 cid,
                 row.status,
@@ -249,7 +255,9 @@ def plan_actions(
         if state in (VenueOrderState.CANCELLED, VenueOrderState.EXPIRED):
             return [ReconcileAction(kind="cancel_confirm", client_order_id=cid)]
         if item.matched > filled_qty:
-            logger.warning(
+            repeat.warning(
+                logger,
+                ("late_fill", cid, item.matched),
                 "reconcile: %s has %d unrecorded matched while PENDING_CANCEL (v1 skip)",
                 cid,
                 item.matched - filled_qty,
@@ -293,25 +301,36 @@ class StreamingProReconciler:
         self._interval_seconds = interval_seconds
         self._pool_provider = pool_provider
         self._now = now
+        self._repeat = RepeatLog()
+        self._pacer = ReconcilePacer(adapter.breaker)
 
     async def reconcile_once(self) -> int:
         """One full pass; returns the number of actions applied (observability)."""
         pool = self._pool_provider()
         rows = await repositories.fetch_orders_for_reconcile(pool, Broker.STREAMING_PRO)
         if not rows:
+            self._pacer.record(read=0, unreadable=0)
             return 0
         now = self._now()
         by_group: dict[tuple[str, Market], list[OrderRow]] = {}
         for row in rows:
             by_group.setdefault((row.account, row.market), []).append(row)
 
-        applied = 0
+        applied = read = unreadable = 0
         for (account, market), group_rows in by_group.items():
             try:
                 items = await self._adapter.fetch_venue_orders(account, market)
             except StreamingProTransportError as exc:
-                logger.warning("reconcile: venue orders unavailable, group skipped: %s", exc)
+                unreadable += 1
+                self._repeat.warning(
+                    logger,
+                    ("unreadable", account, market),
+                    "reconcile: venue orders unavailable, group skipped: %s",
+                    safe_text(exc),
+                )
                 continue
+            read += 1
+            self._repeat.clear(("unreadable", account, market))
             index = {item.order_no: item for item in items}
             claimed = {r.broker_order_id for r in group_rows if r.broker_order_id is not None}
             for row in group_rows:
@@ -331,7 +350,9 @@ class StreamingProReconciler:
                         claimed.add(item.order_no)
                 result = await repositories.fetch_order_result(pool, row.client_order_id)
                 filled_qty = result.filled_qty if result is not None else 0
-                for action in plan_actions(row, filled_qty, item, now=now, ambiguous=ambiguous):
+                for action in plan_actions(
+                    row, filled_qty, item, now=now, ambiguous=ambiguous, repeat=self._repeat
+                ):
                     try:
                         await self._execute(pool, action)
                         applied += 1
@@ -341,6 +362,7 @@ class StreamingProReconciler:
                             action.kind,
                             action.client_order_id,
                         )
+        self._pacer.record(read=read, unreadable=unreadable)
         return applied
 
     async def _execute(self, pool: asyncpg.Pool, action: ReconcileAction) -> None:
@@ -381,8 +403,9 @@ class StreamingProReconciler:
     async def run(self) -> None:
         """The background worker shell (started by the runtime)."""
         while True:  # pragma: no branch - cancelled via task.cancel()
-            try:
-                await self.reconcile_once()
-            except Exception:  # noqa: BLE001 - the loop never dies
-                logger.exception("reconcile pass failed unexpectedly")
+            if self._pacer.due():
+                try:
+                    await self.reconcile_once()
+                except Exception:  # noqa: BLE001 - the loop never dies
+                    logger.exception("reconcile pass failed unexpectedly")
             await asyncio.sleep(self._interval_seconds)

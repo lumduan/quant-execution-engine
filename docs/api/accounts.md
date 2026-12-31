@@ -65,6 +65,7 @@ via [`GET /orders/{client_order_id}`](orders-get.md).
 | `liberator_positions_uncaptured` | 501 | a position row whose schema has never been observed — refused rather than guessed |
 | `read_key_forbidden` | 403 | the read-only key reached a route outside the account reads (never these routes) |
 | `public_mode` | 403 | owner mode only; these expose real account financials |
+| `broker_unavailable` | 502 | the broker bridge could not be reached or gave no usable answer (timeout, 5xx, no session). **Nothing was sent**; safe to ask again. Until this shipped it was a bare 500 |
 
 ## Order history — two routes, two questions (GH #398)
 

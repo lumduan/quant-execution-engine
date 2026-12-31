@@ -103,6 +103,7 @@ not evidence about what was known at submit time.
 | `duplicate_burst_detected` | 409 | same economic fingerprint under a **different** cid within the window |
 | `broker_circuit_open` | 503 | the target broker's circuit breaker is open |
 | `submit_in_flight` | 409 | an identical `client_order_id` is mid-flight with no durable row yet |
+| `broker_outcome_unknown` | 502 | 🔴 the bridge failed while the order was in flight: it **MAY BE LIVE**. Read [`GET /orders/{client_order_id}`](orders-get.md). Re-sending the **same** id returns the stored row and never places twice; a **new** id could fill twice |
 
 ## Idempotency & stage gating
 
